@@ -228,10 +228,29 @@ def test_unhandled_error_counted_as_500(monkeypatch):
         for line in text.splitlines()
     )
 
+def test_junk_request_id_is_replaced_not_echoed():
+    junk = "x" * 200 + " bad id!"
+    resp = client.get("/health", headers={"X-Request-ID": junk})
+    echoed = resp.headers["X-Request-ID"]
+    assert echoed != junk
+    assert len(echoed) == 32  # fresh uuid hex
+    good = client.get("/health", headers={"X-Request-ID": "req-123.abc_DEF"})
+    assert good.headers["X-Request-ID"] == "req-123.abc_DEF"
+
+
 def test_chat_rejects_blank_message_content():
     resp = client.post(
         "/v1/chat",
         json={"messages": [{"role": "user", "content": "   "}]},
+        headers=KEY_B,
+    )
+    assert resp.status_code == 422
+
+
+def test_chat_rejects_blank_model():
+    resp = client.post(
+        "/v1/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "model": "   "},
         headers=KEY_B,
     )
     assert resp.status_code == 422

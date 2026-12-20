@@ -8,6 +8,7 @@ CLASSIFY_BACKEND_URL / CHAT_BACKEND_URL to proxy to real ones.
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 
@@ -56,9 +57,25 @@ def _route_template(request: Request) -> str:
     return path if path else "unmatched"
 
 
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def _clean_request_id(raw: str | None) -> str:
+    """Echo a caller's request id only if it is well-formed.
+
+    The id lands in log lines and feeds the canary hash, so an
+    arbitrary 200-char string with spaces is log pollution at best.
+    Anything outside 1-128 chars of letters/digits/dot/dash/underscore
+    gets replaced with a fresh uuid.
+    """
+    if raw and _REQUEST_ID_RE.fullmatch(raw):
+        return raw
+    return uuid.uuid4().hex
+
+
 @app.middleware("http")
 async def request_context(request: Request, call_next):
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    request_id = _clean_request_id(request.headers.get("X-Request-ID"))
     request.state.request_id = request_id
     started = time.perf_counter()
     metrics.INFLIGHT_REQUESTS.inc()
@@ -155,7 +172,17 @@ class ChatMessage(BaseModel):
 
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=50)
-    model: str = "mock-echo-v1"
+    model: str = Field(default="mock-echo-v1", min_length=1, max_length=128)
+
+    @field_validator("model")
+    @classmethod
+    def model_must_not_be_blank(cls, value: str) -> str:
+        # A whitespace-only model name would end up in model_version
+        # ("   +canary-v1") and in the backend request. Strip it or
+        # reject it — reject, so the caller sees their typo.
+        if not value.strip():
+            raise ValueError("model must not be blank")
+        return value.strip()
 
 
 class ChatResponse(BaseModel):

@@ -46,6 +46,43 @@ def mock_chat(messages: list[dict]) -> str:
     return f"[mock] You said: {last_user[:200]}"
 
 
+def _parse_classify_payload(data: object) -> tuple[str, float, str]:
+    """Pull (label, confidence, version) out of a /predict reply.
+
+    Anything that doesn't match the expected shape is a backend
+    failure, not a gateway crash: raising BackendError here is what
+    makes the caller record a breaker failure and serve the fallback
+    instead of returning a 500 for someone else's bad JSON.
+    """
+    if not isinstance(data, dict):
+        raise BackendError(f"classify backend returned non-object JSON: {type(data).__name__}")
+    label = data.get("label")
+    confidence = data.get("confidence")
+    if not isinstance(label, str) or not label:
+        raise BackendError("classify backend reply has no usable label")
+    if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+        raise BackendError("classify backend reply has no numeric confidence")
+    confidence = float(confidence)
+    if not 0.0 <= confidence <= 1.0:
+        raise BackendError(f"classify backend confidence out of range: {confidence}")
+    version = data.get("model_version", "unknown")
+    return label, confidence, version if isinstance(version, str) else "unknown"
+
+
+def _parse_chat_payload(data: object) -> str:
+    if not isinstance(data, dict):
+        raise BackendError(f"chat backend returned non-object JSON: {type(data).__name__}")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise BackendError("chat backend reply has no choices")
+    first = choices[0]
+    message = first.get("message") if isinstance(first, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str):
+        raise BackendError("chat backend reply has no message content")
+    return content
+
+
 async def http_classify(url: str, text: str, timeout: float) -> tuple[str, float, str]:
     try:
         async with httpx.AsyncClient(trust_env=False, timeout=timeout) as client:
@@ -54,7 +91,7 @@ async def http_classify(url: str, text: str, timeout: float) -> tuple[str, float
             data = resp.json()
     except (httpx.HTTPError, ValueError) as exc:
         raise BackendError(f"classify backend failed: {exc}") from exc
-    return data["label"], float(data["confidence"]), data.get("model_version", "unknown")
+    return _parse_classify_payload(data)
 
 
 async def http_chat(url: str, messages: list[dict], model: str, timeout: float) -> str:
@@ -66,6 +103,6 @@ async def http_chat(url: str, messages: list[dict], model: str, timeout: float) 
             )
             resp.raise_for_status()
             data = resp.json()
-    except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:
+    except (httpx.HTTPError, ValueError) as exc:
         raise BackendError(f"chat backend failed: {exc}") from exc
-    return data["choices"][0]["message"]["content"]
+    return _parse_chat_payload(data)

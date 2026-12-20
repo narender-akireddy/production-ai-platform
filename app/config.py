@@ -5,6 +5,7 @@ setup. In Kubernetes these come from the ConfigMap/Secret in k8s/.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import dataclass, field
 
@@ -22,6 +23,11 @@ def _parse_float(name: str, default: float, minimum: float) -> float:
     try:
         value = float(raw)
     except ValueError:
+        return default
+    # "inf" parses and passes any >= minimum check, then poisons
+    # whatever it feeds (an infinite timeout never fires, an infinite
+    # breaker reset never half-opens). Non-finite means fallback.
+    if not math.isfinite(value):
         return default
     return value if value >= minimum else default
 
@@ -46,8 +52,14 @@ def _parse_weights(raw: str, default: dict[str, int]) -> dict[str, int]:
         if "=" not in part:
             return dict(default)
         name, _, value = part.partition("=")
+        name = name.strip()
+        # An empty name creates a "" model version, and a duplicate
+        # silently overwrites the earlier weight — both are config
+        # typos, so fall back rather than guess which was meant.
+        if not name or name in out:
+            return dict(default)
         try:
-            out[name.strip()] = int(value.strip())
+            out[name] = int(value.strip())
         except ValueError:
             return dict(default)
     if not out or any(v < 0 for v in out.values()) or sum(out.values()) == 0:

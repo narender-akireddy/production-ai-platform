@@ -140,6 +140,24 @@ def test_parse_float_and_int_fallbacks(monkeypatch):
     assert _parse_int("X_INT", 3, minimum=1) == 3  # below minimum
 
 
+def test_parse_float_rejects_non_finite(monkeypatch):
+    # float("inf") passes a >= minimum check, then an infinite timeout
+    # never fires and an infinite breaker reset never half-opens.
+    monkeypatch.setenv("X_FLOAT", "inf")
+    assert _parse_float("X_FLOAT", 5.0, minimum=0.1) == 5.0
+    monkeypatch.setenv("X_FLOAT", "-inf")
+    assert _parse_float("X_FLOAT", 5.0, minimum=0.1) == 5.0
+    monkeypatch.setenv("X_FLOAT", "nan")
+    assert _parse_float("X_FLOAT", 5.0, minimum=0.1) == 5.0
+
+
+def test_parse_weights_rejects_empty_and_duplicate_names():
+    default = {"v1": 90, "v2": 10}
+    assert _parse_weights("=90,v2=10", default) == default  # empty version name
+    assert _parse_weights("v1=90,v1=10", default) == default  # duplicate overwrote silently
+    assert _parse_weights("v1=90, v1 =10", default) == default  # duplicate after trim
+
+
 def test_settings_junk_numeric_env_falls_back(monkeypatch):
     # A typo'd ConfigMap value must not crash the gateway at import:
     # Settings() falls back to the safe defaults instead of raising.
@@ -166,6 +184,94 @@ def test_mock_classify_positive_negative_neutral():
     assert backends.mock_classify("I love this, it is great")[0] == "positive"
     assert backends.mock_classify("terrible, broken and useless")[0] == "negative"
     assert backends.mock_classify("the package arrived on tuesday")[0] == "neutral"
+
+
+class _FakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._payload
+
+
+def _fake_client_class(payload):
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return _FakeResponse(payload)
+
+    return FakeClient
+
+
+def test_http_classify_malformed_payload_is_backend_error(monkeypatch):
+    import asyncio
+
+    # A reply missing "label" used to escape as a bare KeyError, so the
+    # gateway 500'd and the breaker never recorded the failure.
+    monkeypatch.setattr(backends.httpx, "AsyncClient", _fake_client_class({"confidence": 0.9}))
+    with pytest.raises(backends.BackendError):
+        asyncio.run(backends.http_classify("http://backend", "great", 1.0))
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"label": "positive", "confidence": 7}),
+    )
+    with pytest.raises(backends.BackendError):
+        asyncio.run(backends.http_classify("http://backend", "great", 1.0))
+
+
+def test_http_classify_happy_payload(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"label": "positive", "confidence": 0.8, "model_version": "v9"}),
+    )
+    assert asyncio.run(backends.http_classify("http://backend", "great", 1.0)) == (
+        "positive", 0.8, "v9",
+    )
+
+
+def test_http_chat_malformed_payload_is_backend_error(monkeypatch):
+    import asyncio
+
+    # choices as an object (not a list) used to escape as KeyError(0)
+    # from the extraction line outside the try block.
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"choices": {"message": {"content": "hi"}}}),
+    )
+    with pytest.raises(backends.BackendError):
+        asyncio.run(backends.http_chat("http://backend", [{"role": "user", "content": "hi"}], "m", 1.0))
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"choices": [{"message": {"content": 42}}]}),
+    )
+    with pytest.raises(backends.BackendError):
+        asyncio.run(backends.http_chat("http://backend", [{"role": "user", "content": "hi"}], "m", 1.0))
+
+
+def test_http_chat_happy_payload(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"choices": [{"message": {"content": "hello back"}}]}),
+    )
+    reply = asyncio.run(
+        backends.http_chat("http://backend", [{"role": "user", "content": "hi"}], "m", 1.0)
+    )
+    assert reply == "hello back"
 
 
 def test_mock_chat_echoes_last_user_message():
