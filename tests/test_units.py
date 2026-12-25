@@ -280,3 +280,57 @@ def test_mock_chat_echoes_last_user_message():
          {"role": "user", "content": "what is 2+2?"}]
     )
     assert "what is 2+2?" in reply
+
+
+def test_breaker_half_open_admits_one_trial_only():
+    breaker = CircuitBreaker(failure_threshold=1, reset_seconds=0.05)
+    breaker.record_failure()
+    time.sleep(0.06)
+    assert breaker.allow() is True   # the trial
+    assert breaker.allow() is False  # everyone else waits for its verdict
+    assert breaker.snapshot()["trial_in_flight"] is True
+    breaker.record_success()
+    assert breaker.allow() is True   # closed again, normal traffic
+
+
+def test_breaker_failed_trial_reopens_and_next_window_gets_a_trial():
+    breaker = CircuitBreaker(failure_threshold=1, reset_seconds=0.05)
+    breaker.record_failure()
+    time.sleep(0.06)
+    assert breaker.allow() is True
+    breaker.record_failure()
+    assert breaker.state is BreakerState.OPEN
+    assert breaker.allow() is False
+    time.sleep(0.06)
+    assert breaker.allow() is True   # fresh trial, not stuck claimed
+
+
+def test_backend_url_parsing(monkeypatch):
+    from app.config import _parse_backend_url
+
+    monkeypatch.setenv("X_BACKEND_URL", " http://classify:8000/ ")
+    assert _parse_backend_url("X_BACKEND_URL") == "http://classify:8000"
+    monkeypatch.setenv("X_BACKEND_URL", "")
+    assert _parse_backend_url("X_BACKEND_URL") == ""  # empty = mock
+    # Credentials would be echoed by /platform/status; a query string
+    # breaks the /predict path join. Both fail at startup, and the
+    # error must not echo the value back.
+    for junk in (
+        "https://user:hunter2@backend.example",
+        "http://backend.example?token=abc",
+        "http://backend.example#frag",
+        "ftp://backend.example",
+        "backend.example",
+        "http://backend.example:99999",
+        "http://back end.example",
+    ):
+        monkeypatch.setenv("X_BACKEND_URL", junk)
+        with pytest.raises(ValueError) as excinfo:
+            _parse_backend_url("X_BACKEND_URL")
+        assert "hunter2" not in str(excinfo.value)
+
+
+def test_settings_rejects_credentialed_backend_url(monkeypatch):
+    monkeypatch.setenv("CLASSIFY_BACKEND_URL", "https://user:hunter2@backend.example")
+    with pytest.raises(ValueError, match="CLASSIFY_BACKEND_URL"):
+        Settings()

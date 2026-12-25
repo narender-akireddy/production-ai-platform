@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import dataclass, field
+from urllib.parse import urlparse
 
 
 def _parse_keys(raw: str) -> frozenset[str]:
@@ -67,6 +68,41 @@ def _parse_weights(raw: str, default: dict[str, int]) -> dict[str, int]:
     return out
 
 
+def _parse_backend_url(name: str) -> str:
+    """Backend base URL from the environment, empty = in-process mock.
+
+    Unlike the numeric settings this raises on junk instead of falling
+    back: silently swapping a real backend for the mock would serve
+    fake answers while looking healthy. Credentials, query strings and
+    fragments are rejected because /platform/status echoes the URL —
+    a password in it would be published to anyone who can reach the
+    gateway. The error names the variable, never the value.
+    """
+    raw = os.environ.get(name, "").strip().rstrip("/")
+    if not raw:
+        return ""
+    parts = urlparse(raw)
+    try:
+        port = parts.port  # raises on an out-of-range port
+    except ValueError:
+        port = -1
+    if (
+        parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username
+        or parts.password
+        or parts.query
+        or parts.fragment
+        or port == -1
+        or any(c.isspace() for c in raw)
+    ):
+        raise ValueError(
+            f"{name} must be an http(s) base URL with a host and no "
+            "credentials, query string, or fragment"
+        )
+    return raw
+
+
 @dataclass
 class Settings:
     # Empty = auth disabled (local dev only; startup logs a warning).
@@ -86,8 +122,12 @@ class Settings:
         )
     )
     # Optional real backends. Empty = in-process mock.
-    classify_backend_url: str = os.environ.get("CLASSIFY_BACKEND_URL", "").rstrip("/")
-    chat_backend_url: str = os.environ.get("CHAT_BACKEND_URL", "").rstrip("/")
+    classify_backend_url: str = field(
+        default_factory=lambda: _parse_backend_url("CLASSIFY_BACKEND_URL")
+    )
+    chat_backend_url: str = field(
+        default_factory=lambda: _parse_backend_url("CHAT_BACKEND_URL")
+    )
     backend_timeout_seconds: float = field(
         default_factory=lambda: _parse_float("BACKEND_TIMEOUT_SECONDS", 5.0, minimum=0.1)
     )

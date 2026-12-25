@@ -11,6 +11,7 @@ import logging
 import re
 import time
 import uuid
+from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
@@ -57,6 +58,25 @@ def _route_template(request: Request) -> str:
     return path if path else "unmatched"
 
 
+_KNOWN_METHODS = frozenset(
+    {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+)
+
+
+def _metric_method(request: Request) -> str:
+    # Extension methods (BREW, PROPFIND, anything a scanner invents)
+    # would each mint their own duration series. Collapse them the
+    # same way unknown paths collapse to "unmatched".
+    return request.method if request.method in _KNOWN_METHODS else "other"
+
+
+def _log_path(path: str) -> str:
+    # The decoded path can carry spaces and control characters from
+    # percent-encoding. Logged raw, a space breaks the key=value shape
+    # of the line. Encode for the log only; routing sees the real path.
+    return quote(path, safe="/")[:200]
+
+
 _REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
@@ -87,12 +107,12 @@ async def request_context(request: Request, call_next):
         # like a traffic drop instead of an error spike.
         metrics.HTTP_REQUEST_DURATION.labels(
             route=_route_template(request),
-            method=request.method,
+            method=_metric_method(request),
             status="500",
         ).observe(time.perf_counter() - started)
         logger.exception(
             "request_id=%s method=%s path=%s status=500 unhandled error",
-            request_id, request.method, request.url.path,
+            request_id, request.method, _log_path(request.url.path),
         )
         raise
     finally:
@@ -101,12 +121,12 @@ async def request_context(request: Request, call_next):
     response.headers["X-Request-ID"] = request_id
     metrics.HTTP_REQUEST_DURATION.labels(
         route=_route_template(request),
-        method=request.method,
+        method=_metric_method(request),
         status=str(response.status_code),
     ).observe(time.perf_counter() - started)
     logger.info(
         "request_id=%s method=%s path=%s status=%s latency_ms=%s",
-        request_id, request.method, request.url.path, response.status_code, latency_ms,
+        request_id, request.method, _log_path(request.url.path), response.status_code, latency_ms,
     )
     return response
 

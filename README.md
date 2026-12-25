@@ -51,7 +51,7 @@ metrics endpoint has the gateway series in it. If you'd rather see the
 metrics in Prometheus, `docker compose up --build` brings up the gateway on
 :8000 and Prometheus on :9090 — query `gateway_requests_total`.
 
-Tests are just `pytest -q` (47 tests: the token bucket, breaker state
+Tests are just `pytest -q` (52 tests: the token bucket, breaker state
 machine, canary hashing, config parsing, and the gateway endpoints end to
 end through the mock backends — including that a handler crash still
 lands in the duration histogram as a 500, that whitespace-only chat
@@ -135,7 +135,10 @@ CrashLoopBackOff. That includes values that parse but don't mean anything
 sane: `BACKEND_TIMEOUT_SECONDS=inf` would give you a timeout that never
 fires, so non-finite numbers fall back too, and a `CANARY_WEIGHTS` entry
 with an empty or repeated version name falls back instead of quietly
-inventing a `""` version or overwriting a weight.
+inventing a `""` version or overwriting a weight. Backend URLs are the
+exception: a malformed `CLASSIFY_BACKEND_URL` fails startup rather than
+silently swapping the real backend for the mock, and credentials in the
+URL are rejected outright because `/platform/status` echoes the URL.
 
 ## Kubernetes
 

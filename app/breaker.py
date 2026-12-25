@@ -24,6 +24,7 @@ class CircuitBreaker:
         self._state = BreakerState.CLOSED
         self._failures = 0
         self._opened_at = 0.0
+        self._trial_in_flight = False
 
     @property
     def state(self) -> BreakerState:
@@ -35,14 +36,27 @@ class CircuitBreaker:
         return self._state
 
     def allow(self) -> bool:
-        return self.state is not BreakerState.OPEN
+        if self.state is BreakerState.CLOSED:
+            return True
+        if self.state is BreakerState.OPEN:
+            return False
+        # Half-open means ONE trial call. Without claiming it, every
+        # request that arrives during the trial also goes through, and
+        # a still-dead backend gets a full traffic spike instead of a
+        # probe. The rest serve the fallback until the trial lands.
+        if self._trial_in_flight:
+            return False
+        self._trial_in_flight = True
+        return True
 
     def record_success(self) -> None:
         self._failures = 0
         self._state = BreakerState.CLOSED
+        self._trial_in_flight = False
 
     def record_failure(self) -> None:
         self._failures += 1
+        self._trial_in_flight = False
         if self._state is BreakerState.HALF_OPEN or self._failures >= self.failure_threshold:
             self._state = BreakerState.OPEN
             self._opened_at = time.monotonic()
@@ -53,4 +67,5 @@ class CircuitBreaker:
             "consecutive_failures": self._failures,
             "failure_threshold": self.failure_threshold,
             "reset_seconds": self.reset_seconds,
+            "trial_in_flight": self._trial_in_flight,
         }

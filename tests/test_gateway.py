@@ -254,3 +254,11 @@ def test_chat_rejects_blank_model():
         headers=KEY_B,
     )
     assert resp.status_code == 422
+
+
+def test_extension_method_collapses_in_metrics():
+    # A scanner's invented method used to mint its own duration series.
+    assert client.request("BREW", "/health").status_code == 405
+    text = client.get("/metrics").text
+    assert 'method="BREW"' not in text
+    assert 'method="other",route="/health",status="405"' in text
