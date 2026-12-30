@@ -217,9 +217,14 @@ def test_unhandled_error_counted_as_500(monkeypatch):
     monkeypatch.setattr(backends, "mock_classify", explode)
     quiet_client = TestClient(app, raise_server_exceptions=False)
     resp = quiet_client.post(
-        "/v1/classify", json={"text": "great"}, headers={"X-API-Key": "key-b"}
+        "/v1/classify", json={"text": "great"},
+        headers={"X-API-Key": "key-b", "X-Request-ID": "req-crash-1"},
     )
     assert resp.status_code == 500
+    # The 500 carries the request id too — it's the one response a
+    # caller needs to quote back when reporting the failure.
+    assert resp.headers["X-Request-ID"] == "req-crash-1"
+    assert resp.json() == {"detail": "internal server error"}
     text = client.get("/metrics").text
     assert any(
         line.startswith("gateway_http_request_duration_seconds_count")
@@ -262,3 +267,24 @@ def test_extension_method_collapses_in_metrics():
     text = client.get("/metrics").text
     assert 'method="BREW"' not in text
     assert 'method="other",route="/health",status="405"' in text
+
+
+def test_unknown_request_fields_are_rejected():
+    # "texts" for "text" used to be dropped silently and the request
+    # ran anyway; a typo should surface as a 422.
+    resp = client.post(
+        "/v1/classify", json={"text": "great", "texts": "great"}, headers=KEY_B
+    )
+    assert resp.status_code == 422
+    resp = client.post(
+        "/v1/chat",
+        json={"messages": [{"role": "user", "content": "hi"}], "temprature": 0.5},
+        headers=KEY_B,
+    )
+    assert resp.status_code == 422
+    resp = client.post(
+        "/v1/chat",
+        json={"messages": [{"role": "user", "content": "hi", "name": "x"}]},
+        headers=KEY_B,
+    )
+    assert resp.status_code == 422

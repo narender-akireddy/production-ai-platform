@@ -14,9 +14,9 @@ import uuid
 from urllib.parse import quote
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app import backends, metrics
 from app.breaker import CircuitBreaker
@@ -102,19 +102,18 @@ async def request_context(request: Request, call_next):
     try:
         response = await call_next(request)
     except Exception:
-        # Count the 500 before it propagates, or the duration histogram
-        # only ever sees requests that succeeded and a crash loop looks
-        # like a traffic drop instead of an error spike.
-        metrics.HTTP_REQUEST_DURATION.labels(
-            route=_route_template(request),
-            method=_metric_method(request),
-            status="500",
-        ).observe(time.perf_counter() - started)
+        # Answer from here instead of re-raising: Starlette's outer
+        # handler builds a bare 500 with no X-Request-ID, which is
+        # exactly the response a caller needs to quote back when
+        # reporting the failure. The shared path below still records
+        # the duration once, as a 500.
         logger.exception(
             "request_id=%s method=%s path=%s status=500 unhandled error",
             request_id, request.method, _log_path(request.url.path),
         )
-        raise
+        response = JSONResponse(
+            {"detail": "internal server error"}, status_code=500
+        )
     finally:
         metrics.INFLIGHT_REQUESTS.dec()
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -158,6 +157,10 @@ def _guard(route: str, api_key: str | None) -> str:
 
 
 class ClassifyRequest(BaseModel):
+    # A typo'd field name should 422, not be silently dropped while
+    # the request runs on defaults the caller didn't ask for.
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(..., min_length=1, max_length=2000)
 
     @field_validator("text")
@@ -177,6 +180,8 @@ class ClassifyResponse(BaseModel):
 
 
 class ChatMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     role: str = Field(..., pattern="^(system|user|assistant)$")
     content: str = Field(..., min_length=1, max_length=4000)
 
@@ -191,6 +196,8 @@ class ChatMessage(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     messages: list[ChatMessage] = Field(..., min_length=1, max_length=50)
     model: str = Field(default="mock-echo-v1", min_length=1, max_length=128)
 

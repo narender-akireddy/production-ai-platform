@@ -58,15 +58,29 @@ def _parse_classify_payload(data: object) -> tuple[str, float, str]:
         raise BackendError(f"classify backend returned non-object JSON: {type(data).__name__}")
     label = data.get("label")
     confidence = data.get("confidence")
-    if not isinstance(label, str) or not label:
+    if not isinstance(label, str) or not label.strip():
         raise BackendError("classify backend reply has no usable label")
+    label = label.strip()
     if isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
         raise BackendError("classify backend reply has no numeric confidence")
     confidence = float(confidence)
     if not 0.0 <= confidence <= 1.0:
         raise BackendError(f"classify backend confidence out of range: {confidence}")
     version = data.get("model_version", "unknown")
-    return label, confidence, version if isinstance(version, str) else "unknown"
+    # The version lands in the X-Model-Version header, so a blank or
+    # control-character value from a backend would either read as
+    # "+canary-v1" or break header encoding outright. It's optional
+    # metadata — degrade it to "unknown" rather than fail the call.
+    if (
+        not isinstance(version, str)
+        or not version.strip()
+        or len(version.strip()) > 128
+        or any(ord(c) < 32 or ord(c) == 127 for c in version)
+    ):
+        version = "unknown"
+    else:
+        version = version.strip()
+    return label, confidence, version
 
 
 def _parse_chat_payload(data: object) -> str:
@@ -78,7 +92,9 @@ def _parse_chat_payload(data: object) -> str:
     first = choices[0]
     message = first.get("message") if isinstance(first, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str):
+    # An empty reply is a failed generation wearing a 200. Treat it
+    # as a backend failure so the breaker and fallback engage.
+    if not isinstance(content, str) or not content.strip():
         raise BackendError("chat backend reply has no message content")
     return content
 

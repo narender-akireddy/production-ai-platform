@@ -334,3 +334,38 @@ def test_settings_rejects_credentialed_backend_url(monkeypatch):
     monkeypatch.setenv("CLASSIFY_BACKEND_URL", "https://user:hunter2@backend.example")
     with pytest.raises(ValueError, match="CLASSIFY_BACKEND_URL"):
         Settings()
+
+
+def test_backend_blank_payloads_are_backend_errors(monkeypatch):
+    import asyncio
+
+    # A whitespace label / empty chat reply used to pass as a healthy
+    # 200, so the breaker never saw the backend failing.
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"label": "   ", "confidence": 0.9}),
+    )
+    with pytest.raises(backends.BackendError):
+        asyncio.run(backends.http_classify("http://backend", "great", 1.0))
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class({"choices": [{"message": {"content": "  "}}]}),
+    )
+    with pytest.raises(backends.BackendError):
+        asyncio.run(
+            backends.http_chat(
+                "http://backend", [{"role": "user", "content": "hi"}], "m", 1.0
+            )
+        )
+    # A version with a newline would break the X-Model-Version
+    # header; it degrades to "unknown" instead of failing the call.
+    monkeypatch.setattr(
+        backends.httpx, "AsyncClient",
+        _fake_client_class(
+            {"label": " positive ", "confidence": 0.8,
+             "model_version": "v1\nInjected: x"}
+        ),
+    )
+    assert asyncio.run(backends.http_classify("http://backend", "great", 1.0)) == (
+        "positive", 0.8, "unknown",
+    )

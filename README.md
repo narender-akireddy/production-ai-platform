@@ -51,13 +51,15 @@ metrics endpoint has the gateway series in it. If you'd rather see the
 metrics in Prometheus, `docker compose up --build` brings up the gateway on
 :8000 and Prometheus on :9090 — query `gateway_requests_total`.
 
-Tests are just `pytest -q` (52 tests: the token bucket, breaker state
+Tests are just `pytest -q` (54 tests: the token bucket, breaker state
 machine, canary hashing, config parsing, and the gateway endpoints end to
 end through the mock backends — including that a handler crash still
-lands in the duration histogram as a 500, that whitespace-only chat
-messages and model names are rejected like blank classify text, and
-that a backend reply in the wrong shape counts as a backend failure
-(fallback served, breaker updated) instead of crashing the gateway).
+lands in the duration histogram as a 500 and carries its request id,
+that whitespace-only chat messages and model names are rejected like
+blank classify text, that unknown request fields 422 instead of being
+dropped, and that a backend reply in the wrong shape — or with a blank
+label or empty chat content — counts as a backend failure (fallback
+served, breaker updated) instead of crashing the gateway).
 
 ## How the gateway pieces work
 
